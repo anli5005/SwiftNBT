@@ -76,8 +76,11 @@ extension Float64: NBTTag {
 
 func unbox<Length: BinaryInteger & NBTTag>(data: Data, length: inout Int, header _: Length.Type = Length.self) throws -> Data {
     var lengthLength = 0
-    length = Int(try Length(data: data, length: &lengthLength))
-    length += lengthLength
+    let payloadLength = Int(try Length(data: data, length: &lengthLength))
+    if payloadLength < 0 {
+        throw NBTError.endOfData
+    }
+    length = payloadLength + lengthLength
     if data.count < length {
         throw NBTError.endOfData
     }
@@ -137,14 +140,17 @@ public struct ListTag: NBTTag {
         }
         
         guard let type = NBTTags[data.first!] else {
-            throw NBTError.unrecognizedTagTypeId(data[0])
+            throw NBTError.unrecognizedTagTypeId(data.first!)
         }
         
         let listCount = Int(try Int32(data: data[(data.startIndex + 1)..<data.endIndex], length: &length))
         length += 1
+        if listCount <= 0 {
+            self.init(type: type, tags: [])
+            return
+        }
         var tags = [NBTTag]()
         tags.reserveCapacity(listCount)
-        
         for _ in 0..<listCount {
             var elementLength = 0
             tags.append(try type.init(data: data[(data.startIndex + length)..<data.endIndex], length: &elementLength))
@@ -226,7 +232,11 @@ public struct CompoundTag: NBTTag, RawRepresentable {
 
 extension Array: NBTTag where Element: FixedWidthInteger {
     public init(data: Data, length: inout Int) throws {
-        let count = Int(try Int16(data: data, length: &length))
+        let count = Int(try Int32(data: data, length: &length))
+        if count < 0 {
+            throw NBTError.endOfData
+        }
+        let headerLength = length
         let elementSize = MemoryLayout<Element>.size
         length += elementSize * count
         if data.count < length {
@@ -234,13 +244,13 @@ extension Array: NBTTag where Element: FixedWidthInteger {
         }
         
         self.init(Self.init(unsafeUninitializedCapacity: count, initializingWith: { (pointer, initializedCount) in
-            data.copyBytes(to: pointer, from: (data.startIndex + 2)..<(data.startIndex + length))
+            data.copyBytes(to: pointer, from: (data.startIndex + headerLength)..<(data.startIndex + length))
             initializedCount = count
         }).map { Element(bigEndian: $0) })
     }
     
     public func tagData() throws -> Data {
-        Int16(count).tagData() + map { $0.bigEndian }.withUnsafeBytes { Data($0) }
+        Int32(count).tagData() + map { $0.bigEndian }.withUnsafeBytes { Data($0) }
     }
 }
 
